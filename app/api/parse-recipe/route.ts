@@ -47,6 +47,41 @@ function sanitizeJsonPayload(rawText: string) {
   return cleaned
 }
 
+
+async function generateWithRetry(
+  model: any,
+  request: any,
+  maxAttempts = 4
+) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await model.generateContent(request)
+    } catch (error: any) {
+      const message = String(error?.message ?? error)
+      const status = Number(error?.status ?? error?.httpStatus)
+
+      const retryable =
+        [429, 500, 502, 503, 504].includes(status) ||
+        /\b(429|500|502|503|504)\b/.test(message)
+
+      if (!retryable || attempt === maxAttempts) {
+        throw error
+      }
+
+      const delay = 1000 * Math.pow(2, attempt - 1)
+
+      console.warn(
+        `Gemini request failed. Retrying in ${delay}ms. Attempt ${attempt}/${maxAttempts}`
+      )
+
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+  }
+
+  throw new Error('Gemini request failed after retries.')
+}
+
+
 function toNumber(value: unknown, fallback: number) {
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric : fallback
@@ -123,14 +158,15 @@ export async function POST(request: NextRequest) {
       base64Image = buffer.toString('base64')
       mimeType = file.type || 'image/jpeg'
     }
-
+    
     const genAI = new GoogleGenerativeAI(apiKey)
+    
     const model = genAI.getGenerativeModel({
-      model: 'gemini-3.6-flash',
+      model: 'gemini-3.8-flash',
       systemInstruction: systemPrompt,
     })
 
-    const result = await model.generateContent({
+    const result = await generateWithRetry(model, {
       contents: [
         {
           role: 'user',
